@@ -1,0 +1,50 @@
+# Pretraining Configuration — 125M Parameter Model
+# Target: Google Colab T4 GPU (16GB VRAM)
+
+# Model Architecture
+model:
+  size: "base"  # Uses get_base_config() preset
+  vocab_size: 32000
+  hidden_size: 768
+  num_layers: 12
+  num_attention_heads: 12
+  num_kv_heads: 4
+  intermediate_size: 2048
+  max_position_embeddings: 1024
+
+# Data
+data:
+  dataset: "HuggingFaceFW/fineweb-edu"
+  subset: "sample-10BT"
+  streaming: true
+  max_length: 1024
+
+# Training
+training:
+  learning_rate: 6.0e-4
+  min_learning_rate: 6.0e-5
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  warmup_steps: 500
+  per_device_batch_size: 8
+  gradient_accumulation_steps: 4
+  max_steps: 50000
+  lr_scheduler_type: "cosine"
+  fp16: true
+  bf16: false
+
+# Checkpointing
+checkpointing:
+  save_steps: 1000
+  eval_steps: 500
+  logging_steps: 50
+  save_total_limit: 3
+  output_dir: "./checkpoints/pretrain_125m"
+  drive_dir: "/content/drive/MyDrive/modern-gpt/checkpoints"
+
+# Wandb
+wandb:
+  project: "modern-gpt-pretrain"
+  run_name: "base-125m-fineweb-edu"

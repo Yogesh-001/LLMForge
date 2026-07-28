@@ -1,0 +1,54 @@
+# DPO Configuration — Direct Preference Optimization
+# Target: Google Colab T4 GPU (16GB VRAM)
+
+# Base Model (SFT checkpoint)
+model:
+  base_model: "./checkpoints/sft/final"
+
+# LoRA (continue from SFT adapters or train new ones)
+lora:
+  r: 16
+  lora_alpha: 32
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "o_proj"
+    - "gate_proj"
+    - "up_proj"
+    - "down_proj"
+  lora_dropout: 0.05
+  task_type: "CAUSAL_LM"
+
+# DPO Hyperparameters
+dpo:
+  beta: 0.1           # KL divergence penalty (higher = closer to reference)
+  loss_type: "sigmoid" # DPO loss variant
+  label_smoothing: 0.0
+  generate_during_eval: true
+
+# Data
+data:
+  dataset: "argilla/ultrafeedback-binarized-preferences-cleaned"
+  split: "train"
+  max_samples: 5000
+  max_length: 1024
+  max_prompt_length: 512
+
+# Training — NOTE: LR is 10-100x lower than SFT
+training:
+  learning_rate: 5.0e-6
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  per_device_batch_size: 2
+  gradient_accumulation_steps: 8
+  num_train_epochs: 1
+  lr_scheduler_type: "cosine"
+  fp16: true
+  logging_steps: 10
+  save_steps: 250
+
+# Output
+output:
+  output_dir: "./checkpoints/dpo"
+  drive_dir: "/content/drive/MyDrive/modern-gpt/dpo"

@@ -1,0 +1,192 @@
+# 🧠 End-to-End LLM: From Pretraining to Alignment
+
+A professional portfolio project demonstrating the **complete LLM lifecycle** — from training a tokenizer and building a transformer architecture from scratch, to pretraining, instruction tuning, and preference alignment.
+
+> **Every component is built from first principles** using modern architectural innovations (RoPE, RMSNorm, SwiGLU, GQA) matching the design of LLaMA 3, Mistral, and Gemma.
+
+---
+
+## 🎯 Project Overview
+
+```
+Tokenizer → Architecture → Pretrain → Continue Pretrain → SFT → DPO → Evaluate
+```
+
+| Phase | What | Key Techniques |
+|-------|------|---------------|
+| **01: Tokenizer** | Train custom BPE tokenizer | Byte-Level BPE, 32K vocab, HuggingFace `tokenizers` |
+| **02: Architecture** | Build modern transformer from scratch | RoPE, RMSNorm, SwiGLU, GQA |
+| **03: Pretrain** | Pretrain 125M model on FineWeb-Edu | Streaming, FP16, gradient accumulation, cosine schedule |
+| **04: Continue Pretrain** | Domain-adapt a larger model | QLoRA, 4-bit quantization, LoRA adapters |
+| **05: SFT** | Instruction-tune for following | SFTTrainer, UltraChat, chat templates |
+| **06: DPO** | Align to human preferences | DPOTrainer, preference pairs, KL penalty |
+| **07: Evaluate** | Benchmark across all stages | lm-eval-harness, perplexity, generation quality |
+
+---
+
+## 🏗️ Architecture: Modern GPT
+
+Our model upgrades the classic GPT-2 architecture with 4 innovations used in production LLMs:
+
+| Component | Classic GPT-2 | Our Modern GPT | Used In |
+|-----------|:---:|:---:|:---:|
+| Position Encoding | Learned Absolute | **RoPE** (Rotary) | LLaMA, Mistral |
+| Normalization | LayerNorm (post) | **RMSNorm** (pre) | LLaMA, Gemma |
+| Activation | GELU | **SwiGLU** | LLaMA, PaLM |
+| Attention | Multi-Head (MHA) | **GQA** (Grouped-Query) | LLaMA 2/3, Mistral |
+
+### Model Sizes
+
+| Config | Params | Hidden | Layers | Heads (Q/KV) | FFN | Use Case |
+|--------|--------|--------|--------|:---:|-----|----------|
+| Small | ~25M | 384 | 6 | 6/2 | 1024 | Quick debugging |
+| **Base** | **~125M** | **768** | **12** | **12/4** | **2048** | **Primary target** |
+| Medium | ~350M | 1024 | 24 | 16/4 | 2816 | Extended experiments |
+
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- **Python 3.10+**
+- **Google Colab** (T4 GPU, free tier) or local GPU
+- **HuggingFace account** (for dataset streaming)
+
+### Run on Google Colab
+
+1. Open any notebook in Google Colab
+2. Set runtime to **GPU (T4)**
+3. Run cells sequentially
+
+### Run Locally
+
+```bash
+# Clone the repository
+git clone <repo-url>
+cd "Pre-train LLM"
+
+# Install dependencies
+pip install -r requirements.txt
+
+# Run notebooks with Jupyter
+jupyter notebook notebooks/01_tokenizer.ipynb
+```
+
+---
+
+## 📂 Project Structure
+
+```
+Pre-train LLM/
+├── README.md                          # This file
+├── requirements.txt                   # Python dependencies
+│
+├── notebooks/                         # Core Colab-ready notebooks
+│   ├── 01_tokenizer.ipynb             # Train BPE tokenizer from scratch
+│   ├── 02_architecture.ipynb          # Build & verify modern transformer
+│   ├── 03_pretrain.ipynb              # Pretrain 125M model on FineWeb-Edu
+│   ├── 04_continued_pretrain.ipynb    # Continue pretrain larger model (QLoRA)
+│   ├── 05_sft.ipynb                   # Supervised fine-tuning
+│   ├── 06_dpo.ipynb                   # DPO alignment
+│   └── 07_evaluation.ipynb            # Comprehensive benchmarking
+│
+├── src/                               # Reusable Python modules
+│   ├── __init__.py                    # Package initialization
+│   ├── model.py                       # Modern GPT architecture (PyTorch)
+│   ├── config.py                      # Model & training configurations
+│   ├── tokenizer_utils.py             # Tokenizer training & analysis
+│   ├── data_utils.py                  # Dataset loading & preprocessing
+│   ├── train_utils.py                 # Training loop & checkpointing
+│   └── eval_utils.py                  # Evaluation & benchmarking
+│
+├── configs/                           # Training configuration files
+│   ├── pretrain_125m.yaml             # Pretraining hyperparameters
+│   ├── sft_config.yaml                # SFT configuration
+│   └── dpo_config.yaml                # DPO configuration
+│
+└── assets/                            # Diagrams and training curves
+```
+
+---
+
+## 🛠️ Tech Stack
+
+| Layer | Technology | Purpose |
+|-------|-----------|---------|
+| **Framework** | PyTorch 2.x | Model implementation & training |
+| **Tokenizer** | HuggingFace `tokenizers` | BPE tokenizer training |
+| **Data** | HuggingFace `datasets` | Streaming FineWeb-Edu |
+| **Training** | HuggingFace `transformers` | Trainer API integration |
+| **Efficient FT** | PEFT + bitsandbytes | QLoRA (4-bit + LoRA) |
+| **Alignment** | TRL | SFTTrainer + DPOTrainer |
+| **Evaluation** | lm-eval-harness | Standard benchmarks |
+| **Visualization** | matplotlib + Plotly | Training curves & analysis |
+| **Experiment Tracking** | Weights & Biases | Loss, LR, throughput logging |
+
+---
+
+## 📊 Key Results
+
+> *Results will be populated after training completes*
+
+### Benchmark Scores
+
+| Benchmark | Base Model | After SFT | After DPO |
+|-----------|:---:|:---:|:---:|
+| HellaSwag | — | — | — |
+| ARC-Challenge | — | — | — |
+| Winogrande | — | — | — |
+| TruthfulQA | — | — | — |
+
+### Training Progress
+
+| Metric | Value |
+|--------|-------|
+| Total tokens trained | ~1.6B |
+| Training time | ~10-20 hours |
+| Final training loss | — |
+| Final perplexity | — |
+
+---
+
+## 📚 Key Concepts Demonstrated
+
+### Pretraining
+- Transformer architecture from scratch (no library magic)
+- Byte-Level BPE tokenizer training
+- Streaming data pipeline for large datasets
+- Mixed-precision training (FP16) on consumer GPU
+- Cosine learning rate schedule with warmup
+- Gradient accumulation and clipping
+- Multi-session training with checkpoint resumption
+
+### Post-Training
+- Parameter-Efficient Fine-Tuning (LoRA/QLoRA)
+- 4-bit quantization (NF4) for memory efficiency
+- Chat template formatting (ChatML)
+- Supervised Fine-Tuning on instruction data
+- Direct Preference Optimization (DPO)
+- Preference pair dataset construction
+
+### Evaluation
+- Standard benchmarks via lm-eval-harness
+- Perplexity computation
+- Generation quality comparison across stages
+- Win-rate analysis
+
+---
+
+## 🤝 Related Projects
+
+- **[Industrial Knowledge Intelligence](../Industrial_Knowledge_Intelligence/)** — RAG + Knowledge Graph system for industrial documents. Demonstrates how pretrained LLMs are *deployed* in production applications.
+
+---
+
+## 📝 License
+
+This project is for educational and portfolio purposes.
+
+---
+
+*Built with ❤️ to demonstrate end-to-end LLM engineering expertise.*
