@@ -147,12 +147,54 @@ python -m examples.opencl_clinc_intent --device Iceland --optimizer adamw --save
 
 CPU comparison across seeds 42, 43, 44: mean selected validation accuracy
 92.25% SGD vs 96.08% AdamW (Naive Bayes 94.50%). Same architecture and
-15-epoch budget. GPU AdamW results pending. The first/selected-checkpoint
+15-epoch budget. AMD laptop seed 42 achieved 96.00% validation accuracy (selected epoch 3);
+both optimizer tests and checkpoint audits passed. The first/selected-checkpoint
 audit checks gradients against NumPy and AdamW updates/moments using
 identical GPU gradients and freshly initialized optimizer state. A
 separate multi-step unit test checks persistent moments. The saved
 checkpoint is for inference, not resumable training. Keep the official
 test set unscored until the recipe is frozen.
+
+### Indexed embedding-gradient reduction benchmark
+
+The original scan checks every input position for every vocabulary row
+and embedding dimension, O(V*B*T*D) token comparisons. The experimental
+indexed path builds ordered position lists per vocabulary row once on the
+GPU, then reduces over occurrences for each dimension. It avoids floating
+point atomics and retains the same summation order. The prototype trades
+extra dense scratch storage (V*B*T + V int32 entries, ~1.31 MiB for this
+pilot) for less repeated work, capped at 64 MiB per position allocation.
+
+```bash
+python -m unittest discover -s tests -p test_opencl_indexed.py -v
+python -m examples.opencl_clinc_benchmark --device Iceland
+```
+
+The benchmark audits both implementations, profiles the original kernel
+vs the sum of both indexed kernels on identical GPU activations, and
+compares median full AdamW training-step wall time with the same laptop's
+NumPy reference. Warmup and validation/checks are outside measured steps;
+GPU batch upload and synchronization are included. Runs alternate order.
+The optimized kernel is experimental and is not enabled by default.
+No GPU speedup is claimed until hardware measurements are available.
+
+### Frozen checkpoint evaluation
+
+The release candidate is the **original AMD AdamW seed-42 checkpoint**:
+45,056 parameters, 15-epoch run, best epoch 3 by validation macro-F1.
+Freeze this recipe before examining test results. Reloading checks the
+dataset SHA256, token mapping, tensor names/shapes/dtypes, and reproduces
+the recorded validation metrics without training. Score test once:
+
+```bash
+python -m examples.opencl_clinc_evaluate --checkpoint outputs/clinc-adamw/Iceland --test
+```
+
+The exact weights-file SHA256 and held-out metrics, including Naive Bayes
+and majority baseline, are written to `test_report.json` locally. This is
+NumPy inference on GPU-trained weights. Do not tune the released recipe
+using its test results. No public model upload is performed by this script.
+
 
 
 ## Original research notebooks

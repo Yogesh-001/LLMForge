@@ -16,6 +16,23 @@ from .opencl_optimizer import ADAMW_SOURCE, BETA1, BETA2, EPSILON, corrections, 
 NAMES = ATTENTION_NAMES + ("G1", "G2", "F1", "F2", "F3")
 EPS = np.float32(1e-5)
 DECODER_SOURCE = ATTENTION_SOURCE + r"""
+// Two-stage embedding-gradient reduction. Build ordered token-position lists
+// once per token instead of scanning all positions for every embedding dim.
+__kernel void token_positions(__global const int *ids, __global int *positions,
+    __global int *counts, int bt) {
+    int token=get_global_id(0), n=0;
+    for(int j=0;j<bt;++j) if(ids[j]==token) positions[token*bt+n++]=j;
+    counts[token]=n;
+}
+__kernel void indexed_embedding_gradient(__global const int *positions,
+    __global const int *counts, __global const float *dx,
+    __global float *de, int bt, int d) {
+    int i=get_global_id(0), token=i/d, dim=i%d;
+    float sum=0.0f;
+    for(int j=0;j<counts[token];++j)
+        sum+=dx[positions[token*bt+j]*d+dim];
+    de[i]=sum;
+}
 __kernel void rms_forward(__global const float *x, __global const float *g,
     __global float *out, __global float *inverse, const int d, const float eps) {
     int row=get_global_id(0), base=row*d;
@@ -141,7 +158,9 @@ def numpy_step(ids,labels,w,lr):
 
 
 class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
-    def __init__(self,device,ids,labels,w,tile=16,optimizer="sgd",weight_decay=.01):
+    def __init__(self,device,ids,labels,w,tile=16,optimizer="sgd",weight_decay=.01,embedding_grad="scan"):
+        if embedding_grad not in ("scan","indexed"):raise ValueError("Unknown embedding gradient mode")
+        self.embedding_grad=embedding_grad
         if optimizer not in ("sgd","adamw"):raise ValueError("Unknown optimizer")
         self.optimizer=optimizer
         self.weight_decay=valid_decay(weight_decay)
@@ -166,6 +185,17 @@ class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
                           "f":b*f,"residual":b*d,"dn2":b*d,"dr":b*d,"df":b*f,
                           "da":b*f,"du":b*f,"dn1":b*d,"dn1b":b*d}.items():
             self.buf[name]=self.cl.Buffer(self.context,mf.READ_WRITE,size*4)
+
+        if self.embedding_grad=="indexed":
+            bt=self.b*self.t
+            nbytes=self.v*bt*4
+            # Prototype uses a dense worst-case position table; bound memory.
+            if nbytes>min(int(device.max_mem_alloc_size),64*1024**2):
+                raise ValueError("Indexed embedding position table exceeds 64 MiB or device allocation limit")
+            self.token_positions=self.cl.Kernel(self.program,"token_positions")
+            self.indexed_embedding_gradient=self.cl.Kernel(self.program,"indexed_embedding_gradient")
+            self.buf["token_positions"]=self.cl.Buffer(self.context,mf.READ_WRITE,nbytes)
+            self.buf["token_counts"]=self.cl.Buffer(self.context,mf.READ_WRITE,self.v*4)
 
         if self.optimizer=="adamw":
             self.adamw_update=self.cl.Kernel(self.program,"adamw_update")
@@ -252,7 +282,11 @@ class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
         mm(a["dq"],w["Q"],a["dl"],b,d,d,transpose_b=True)
         op(self.add_inplace,b*d,a["dl"],a["dh"])
         op(self.add_last,b*d,a["dx"],a["dl"],T,D)
-        op(self.embedding_gradient,v*d,self.ids,a["dx"],g["E"],np.int32(bt),D)
+        if self.embedding_grad=="scan":
+            op(self.embedding_gradient,v*d,self.ids,a["dx"],g["E"],np.int32(bt),D)
+        else:
+            op(self.token_positions,v,self.ids,a["token_positions"],a["token_counts"],np.int32(bt))
+            op(self.indexed_embedding_gradient,v*d,a["token_positions"],a["token_counts"],a["dx"],g["E"],np.int32(bt),D)
         op(self.position_gradient,t*d,a["dx"],g["P"],B,T,D)
         if self.optimizer=="adamw":
             self.optimizer_step+=1

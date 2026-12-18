@@ -180,3 +180,26 @@ proof AdamW always wins or that hyperparameters are globally optimal.
 Naive Bayes validation accuracy 94.50%; AdamW exceeds it on these
 validation runs. Small subset, same validation set used for checkpoint
 selection; no test accuracy claim. GPU AdamW validation pending.
+
+## CLINC150 AdamW: AMD laptop validation (user-reported)
+
+Commit e834348d38387412232d8b2081c8f9dc0f2c3f55. Same dataset hash, seed 42,
+45,056 parameters, batch 40, 15 epochs, lr=0.003, decay=0.01. Both optimizer
+tests passed; initial and selected-state gradient, moment and update audits
+passed. Selected epoch 3 (150 updates), 96.00% validation accuracy,
+macro-F1 0.9595541732, loss 0.2115873396. The test split was not scored.
+
+Compared with same-laptop SGD, +4.75 percentage points validation accuracy
+and 75% fewer updates to selected checkpoint (both runs trained all 15
+epochs). Naive Bayes 94.50% validation accuracy. AdamW throughput ranged
+from 2,494.7 to 4,208.3 examples/s across epochs; no explanation for the
+decline established. The original AMD AdamW seed-42 checkpoint is the frozen
+release candidate; the upcoming embedding kernel benchmark does not modify it.
+
+## Indexed embedding gradient (experimental)
+
+Dense scratch position lists build a per-token ordered index on device,
+then reduce only occurrences. The default scan remains unchanged.
+Benchmark compares both stages in sum against old kernel event duration,
+and full synchronized training-step wall time against scan and laptop CPU.
+Device execution and performance not yet verified.
