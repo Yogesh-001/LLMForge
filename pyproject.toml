@@ -13,6 +13,7 @@ dependencies = ["torch>=2.1", "PyYAML>=6"]
 [project.optional-dependencies]
 data = ["tokenizers>=0.15", "transformers>=4.40", "datasets>=2.18"]
 test = ["pytest>=8"]
+opencl = ["numpy>=1.24", "pyopencl>=2024.1"]
 
 [tool.setuptools.packages.find]
 include = ["llmforge*", "src*"]

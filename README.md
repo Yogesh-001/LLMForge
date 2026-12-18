@@ -21,6 +21,23 @@ No full-scale run or benchmark is claimed. The 125M target is a reference model 
 
 ---
 
+## Experimental OpenCL backend
+
+A standalone FP32 linear training experiment for non-CUDA laptops. The backend implements tiled rectangular matrix multiplication, transpose-aware gradients, mean squared error, GPU-resident SGD and explicit host snapshots. It is not yet integrated into the Transformer or an autograd system.
+
+From the repository root, in an environment with NumPy and PyOpenCL installed:
+
+```bash
+python -m pip install numpy pyopencl
+python -m unittest discover -s tests -p test_opencl_backend.py -v
+python -m examples.opencl_linear --device Iceland
+python -m examples.opencl_linear --device Intel
+```
+
+The synthetic linear regression example compares forward/backward/weight updates and final held-out MSE to NumPy. GPU setup is measured separately; training-step wall time includes synchronization at the end. Reported timings are not a claim of end-to-end model acceleration. See [the user-reported laptop baseline](benchmarks/opencl-laptop-baseline.md) for the earlier GEMM experiments.
+
+---
+
 ## Original research notebooks
 
 
