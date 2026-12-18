@@ -163,6 +163,19 @@ class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
                           "da":b*f,"du":b*f,"dn1":b*d,"dn1b":b*d}.items():
             self.buf[name]=self.cl.Buffer(self.context,mf.READ_WRITE,size*4)
 
+    def set_batch(self, ids, labels):
+        """Replace only input/label buffers; parameters and scratch space stay resident."""
+        ids, labels = np.asarray(ids), np.asarray(labels)
+        if ids.shape != (self.b,self.t) or labels.shape != (self.b,):
+            raise ValueError("Batch shape must match trainer allocation")
+        if ids.dtype.kind not in "iu" or labels.dtype.kind not in "iu":
+            raise ValueError("IDs and labels must be integers")
+        if (ids.min()<0 or ids.max()>=self.v or labels.min()<0 or
+                labels.max()>=self.v or (ids[:,-1]==0).any()):
+            raise ValueError("Invalid IDs or last-position padding")
+        self.cl.enqueue_copy(self.queue,self.ids,np.ascontiguousarray(ids,np.int32),is_blocking=True)
+        self.cl.enqueue_copy(self.queue,self.labels,np.ascontiguousarray(labels,np.int32),is_blocking=True)
+
     def step(self,lr):
         lr=_lr(lr)
         b,t,d,v,f=self.b,self.t,self.d,self.v,self.f

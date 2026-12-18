@@ -111,3 +111,40 @@ Independent final-weight tolerance failed on both GPUs, as documented.
 A CPU-only one-ULP perturbation produced 0.0092473626 final max drift
 with the same 100% accuracy. Evidence supports FP32 trajectory sensitivity;
 it does not establish bitwise reproducibility or correctness for all inputs.
+
+## One-block decoder: AMD validation (user-reported)
+
+Commit 7ec64b06904c4b473ff60d97ceccedad2a56a54a; 7,368 parameters,
+synthetic 180/90 train/held-out, 200 FP32 full-batch SGD updates, lr=0.1.
+All three decoder tests passed on the laptop. Initial and final-state
+12-matrix checks passed on AMD. GPU-trained weights were evaluated with NumPy.
+
+| Backend | Average step (ms) | Held-out loss | Held-out accuracy |
+|---|---:|---:|---:|
+| CPU | 2.971483 | 0.0876495913 | 100% |
+| AMD Iceland | 6.403480 | 0.0845521837 | 100% |
+
+Initial held-out loss 3.3223178387, accuracy 6.67%.
+Independent final max weight delta 0.0691043437; no claim of exact
+reproducibility. GPU is slower for this small workload. Local weights saved.
+
+## CLINC150 20-intent pilot (developer-side CPU reference)
+
+UCI archive data_full.json SHA256:
+36923c3705a59e08fe9c3883d8bc2dd966ef93e22cb78ac41171782a698d56e0.
+First 20 alphabetical intents from training labels, 2,000/400/600 official
+train/validation/test examples; zero token-identical cross-split removals.
+535 vocabulary entries (train-only word vocabulary + reserved tokens),
+45,056 parameters, batch 40, lr 0.1, 15 epochs, seed 42. Selected epoch 12
+using validation macro-F1 (tie-break: loss). CPU run is not a laptop
+speed benchmark; test scores intentionally withheld.
+
+| Method | Validation accuracy | Macro-F1 |
+|---|---:|---:|
+| Majority class | 5.00% | 0.00476 |
+| Multinomial Naive Bayes | 94.50% | 0.94390 |
+| Untrained decoder, full-vocab argmax | 0.00% | 0.00000 |
+| Trained decoder, full-vocab argmax | 91.25% | 0.91266 |
+
+Selected validation token loss 0.309744; Naive Bayes is stronger at this stage.
+GPU pilot not yet measured.

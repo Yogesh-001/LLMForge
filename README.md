@@ -99,6 +99,39 @@ python -m examples.opencl_decoder_tool --device Iceland --save-dir outputs/openc
 The optional local checkpoint contains NumPy weights and JSON configuration;
 it is not Hugging Face-compatible inference packaging.
 
+## CLINC150 intent-routing pilot
+
+The next experiment uses the crowdsourced English intent examples from
+[CLINC150](https://archive.ics.uci.edu/dataset/570/clinc150) (UCI, CC BY 4.0,
+DOI 10.24432/C5MP58; Larson et al., EMNLP-IJCNLP 2019,
+[paper](https://aclanthology.org/D19-1131/)). This is a closed-set intent
+classification task, not structured tool invocation or general text generation.
+Select the first 20 alphabetical training intents (no performance-based
+selection), preserve the official splits, remove cross-split token-identical
+inputs, and build the vocabulary only from training text. Download is
+cached beneath ignored outputs; no dataset is vendored.
+
+```bash
+python -m unittest discover -s tests -p test_intent_data.py -v
+python -m examples.opencl_clinc_intent --device Iceland
+```
+
+The default 15 epochs use shuffled fixed-size minibatches. The GPU trainer
+uploads new IDs and labels each batch while parameters, gradients and
+intermediates reside on the device. Timed epoch training includes input
+uploads and synchronization; NumPy validation and weight snapshots are
+excluded. Compare with CPU using `--cpu-only`. Reports include dataset
+hash, split statistics, baseline accuracy/macro-F1 (majority and Naive
+Bayes), validation metrics, unrestricted and intent-restricted accuracy,
+training throughput, and local selected-checkpoint weights/config.
+
+Choose checkpoints by validation macro-F1, then loss. Only use
+`--evaluate-test` after freezing the experiment; it retrains with the
+specified seed and reports test scores. Do not tune on test results.
+There is no OOS rejection or argument generation. The current CPU pilot
+does not yet beat Naive Bayes. See the benchmark log for measured results.
+
+
 ## Original research notebooks
 
 
