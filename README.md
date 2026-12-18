@@ -71,6 +71,17 @@ The dataset is synthetic with held-out entity identifiers and shared
 templates/verbs. Results are engineering validation, not a real-world
 tool-calling benchmark.
 
+If independent CPU/GPU final weights diverge, run the untimed diagnostic:
+
+```bash
+python -m examples.opencl_attention_diagnose
+```
+
+It separately reports one-ULP CPU trajectory sensitivity and same-state
+GPU logits/gradient/update comparisons at several checkpoints. Independent
+final-weight tolerances remain unchanged and failures remain visible.
+
+
 ## Original research notebooks
 
 

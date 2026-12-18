@@ -70,3 +70,26 @@ Initial held-out loss 3.40575051; accuracy 2.22% (2/90).
 First and final GPU parameter updates matched NumPy on both GPUs.
 GPU-trained weights were evaluated with NumPy. These are synthetic routing
 results, not a general LLM/tool-calling benchmark. CPU remains faster.
+
+## Attention-only decoder: 300-step trajectory discrepancy (user-reported)
+
+Commit 06110b2fd11e37b856f80ff4022afc837fcf24df, 3,864 parameters,
+synthetic 180/90 train/test, FP32 SGD learning rate 0.4. All three attention
+unit tests passed. First full-batch GPU update matched all seven NumPy
+parameter matrices on both devices.
+
+| Backend | Average step (ms) | Independent final weight tolerance |
+|---|---:|---|
+| CPU | 2.317177 | Reference |
+| Intel | 6.081467 | Failed, E matrix 183/720 violations; max violation 0.0032087 |
+| AMD | 3.640274 | Failed, E matrix 313/720 violations; max violation 0.01074016 |
+
+CPU held-out loss 0.0038492626, accuracy 100%; GPU held-out metrics were not
+printed by the original script because the final parameter assertion failed.
+
+Developer-side CPU-only diagnostic: perturbing each weight by one FP32 ULP
+after the first SGD update, with seed 1, produced independent max parameter
+drift of 0.00924736 at step 300 at lr=0.4. Both CPU paths scored 100% on
+the synthetic holdout. This shows sensitivity to rounding but does not prove
+GPU kernels correct. Same-state gradient diagnostics are required; the
+original final-weight check is preserved.
