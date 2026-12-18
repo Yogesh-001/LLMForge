@@ -65,14 +65,26 @@ class ModelConfig:
 
     def __post_init__(self):
         """Validate configuration after initialization."""
-        assert self.hidden_size % self.num_attention_heads == 0, (
-            f"hidden_size ({self.hidden_size}) must be divisible by "
-            f"num_attention_heads ({self.num_attention_heads})"
-        )
-        assert self.num_attention_heads % self.num_kv_heads == 0, (
-            f"num_attention_heads ({self.num_attention_heads}) must be divisible by "
-            f"num_kv_heads ({self.num_kv_heads})"
-        )
+        for name in ("vocab_size", "hidden_size", "num_layers", "num_attention_heads",
+                     "num_kv_heads", "intermediate_size", "max_position_embeddings"):
+            if not isinstance(getattr(self, name), int) or getattr(self, name) <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.hidden_size % self.num_attention_heads:
+            raise ValueError("hidden_size must be divisible by num_attention_heads")
+        if self.num_attention_heads % self.num_kv_heads:
+            raise ValueError("num_attention_heads must be divisible by num_kv_heads")
+        if self.head_dim % 2:
+            raise ValueError("RoPE requires an even attention head dimension")
+        if self.max_position_embeddings < 2:
+            raise ValueError("Context length must be at least two")
+        if self.rope_theta <= 0 or self.rms_norm_eps <= 0:
+            raise ValueError("rope_theta and rms_norm_eps must be positive")
+        for name in ("bos_token_id", "eos_token_id", "pad_token_id"):
+            if not 0 <= getattr(self, name) < self.vocab_size:
+                raise ValueError(f"{name} must be inside the vocabulary")
+        for name in ("attention_dropout", "residual_dropout", "embedding_dropout"):
+            if not 0 <= getattr(self, name) < 1:
+                raise ValueError(f"{name} must be in [0, 1)")
 
     @property
     def head_dim(self) -> int:
