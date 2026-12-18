@@ -11,6 +11,7 @@ from .opencl_attention import (
     attention_features, OpenCLAttentionTrainer
 )
 from .opencl_backend import _lr
+from .opencl_optimizer import ADAMW_SOURCE, BETA1, BETA2, EPSILON, corrections, decay_for, valid_decay
 
 NAMES = ATTENTION_NAMES + ("G1", "G2", "F1", "F2", "F3")
 EPS = np.float32(1e-5)
@@ -140,9 +141,12 @@ def numpy_step(ids,labels,w,lr):
 
 
 class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
-    def __init__(self,device,ids,labels,w,tile=16):
+    def __init__(self,device,ids,labels,w,tile=16,optimizer="sgd",weight_decay=.01):
+        if optimizer not in ("sgd","adamw"):raise ValueError("Unknown optimizer")
+        self.optimizer=optimizer
+        self.weight_decay=valid_decay(weight_decay)
         super().__init__(device,ids,labels,{name:w[name] for name in ATTENTION_NAMES},
-                         tile=tile,kernel_source=DECODER_SOURCE)
+                         tile=tile,kernel_source=DECODER_SOURCE+(ADAMW_SOURCE if optimizer=="adamw" else ""))
         b,d=self.b,self.d
         self.f=w["F1"].shape[1]
         f=self.f
@@ -162,6 +166,23 @@ class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
                           "f":b*f,"residual":b*d,"dn2":b*d,"dr":b*d,"df":b*f,
                           "da":b*f,"du":b*f,"dn1":b*d,"dn1b":b*d}.items():
             self.buf[name]=self.cl.Buffer(self.context,mf.READ_WRITE,size*4)
+
+        if self.optimizer=="adamw":
+            self.adamw_update=self.cl.Kernel(self.program,"adamw_update")
+            self.m={k:self.cl.Buffer(self.context,mf.READ_WRITE,int(np.prod(shape))*4)
+                    for k,shape in self.shapes.items()}
+            self.v2={k:self.cl.Buffer(self.context,mf.READ_WRITE,int(np.prod(shape))*4)
+                     for k,shape in self.shapes.items()}
+            self.reset_optimizer()
+
+    def reset_optimizer(self):
+        """Clear AdamW moments and step index (does not touch weights)."""
+        self.optimizer_step=0
+        if self.optimizer=="adamw":
+            for buffers in (self.m,self.v2):
+                for k,buf in buffers.items():
+                    self.cl.enqueue_fill_buffer(self.queue,buf,np.float32(0),0,int(np.prod(self.shapes[k]))*4)
+            self.finish()
 
     def set_batch(self, ids, labels):
         """Replace only input/label buffers; parameters and scratch space stay resident."""
@@ -233,9 +254,16 @@ class OpenCLDecoderTrainer(OpenCLAttentionTrainer):
         op(self.add_last,b*d,a["dx"],a["dl"],T,D)
         op(self.embedding_gradient,v*d,self.ids,a["dx"],g["E"],np.int32(bt),D)
         op(self.position_gradient,t*d,a["dx"],g["P"],B,T,D)
+        if self.optimizer=="adamw":
+            self.optimizer_step+=1
+            c1,c2=corrections(self.optimizer_step)
         for name in NAMES:
             size=int(np.prod(self.shapes[name]))
-            op(self.sgd,size,w[name],g[name],lr,np.int32(size))
+            if self.optimizer=="sgd":
+                op(self.sgd,size,w[name],g[name],lr,np.int32(size))
+            else:
+                op(self.adamw_update,size,w[name],g[name],self.m[name],self.v2[name],
+                   lr,BETA1,BETA2,c1,c2,EPSILON,decay_for(name,self.weight_decay),np.int32(size))
 
     def weights(self):
         return {name:self._read(self.w[name],self.shapes[name]) for name in NAMES}

@@ -148,3 +148,35 @@ speed benchmark; test scores intentionally withheld.
 
 Selected validation token loss 0.309744; Naive Bayes is stronger at this stage.
 GPU pilot not yet measured.
+
+## CLINC150 SGD: AMD laptop validation (user-reported)
+
+Commit 85d3b7ac0ca0e1a84ec95a93d0498525ffb4344c. Dataset SHA256,
+45,056 parameters, batch 40, lr 0.1, 15 epochs, seed 42 match the CPU
+reference above. Both intent tests, initial same-state check and selected
+checkpoint gradient/update check passed. Validation accuracy 91.25%,
+macro-F1 0.9126607563, loss 0.3097442389, best epoch 12. Naive Bayes
+94.50%. The 600-example test set was not scored. Training throughput
+ranged from 3,862.7 to 4,835.9 examples/s across epochs; parameter
+readback and NumPy validation excluded. No matching laptop CPU timing
+for this training experiment yet.
+
+## Controlled optimizer comparison (developer-side CPU reference)
+
+Same dataset, vocabulary, model, 15 epochs, batch 40, shuffled minibatches
+and checkpoint selection by validation macro-F1 (loss tie-breaker).
+SGD lr=0.1 vs AdamW lr=0.003, beta1=0.9, beta2=0.999, epsilon=1e-8,
+decoupled weight decay 0.01 excluding RMSNorm scales. No architecture
+changes. Three fixed seeds. Results of these two training recipes, not
+proof AdamW always wins or that hyperparameters are globally optimal.
+
+| Seed | SGD best epoch | SGD val acc | AdamW best epoch | AdamW val acc |
+|---|---:|---:|---:|---:|
+| 42 | 12 | 91.25% | 3 | 96.00% |
+| 43 | 15 | 92.25% | 3 | 96.00% |
+| 44 | 15 | 93.25% | 9 | 96.25% |
+| Mean | — | 92.25% | — | 96.08% |
+
+Naive Bayes validation accuracy 94.50%; AdamW exceeds it on these
+validation runs. Small subset, same validation set used for checkpoint
+selection; no test accuracy claim. GPU AdamW validation pending.

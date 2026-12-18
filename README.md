@@ -128,8 +128,31 @@ training throughput, and local selected-checkpoint weights/config.
 Choose checkpoints by validation macro-F1, then loss. Only use
 `--evaluate-test` after freezing the experiment; it retrains with the
 specified seed and reports test scores. Do not tune on test results.
-There is no OOS rejection or argument generation. The current CPU pilot
-does not yet beat Naive Bayes. See the benchmark log for measured results.
+There is no OOS rejection or argument generation. The SGD pilot falls
+below Naive Bayes. See the benchmark log for measured results.
+
+### Optimizer experiment: AdamW
+
+Custom OpenCL AdamW uses persistent first/second moment buffers, bias
+correction and decoupled weight decay (except RMSNorm scales); all
+updates run on the GPU. NumPy provides an independent reference.
+SGD remains the default and is unchanged. AdamW defaults to lr=0.003,
+weight decay=0.01. Its extra moment storage is twice the FP32 parameter
+size, about 352 KiB for this pilot (not total device memory).
+
+```bash
+python -m unittest discover -s tests -p test_opencl_optimizer.py -v
+python -m examples.opencl_clinc_intent --device Iceland --optimizer adamw --save-dir outputs/clinc-adamw
+```
+
+CPU comparison across seeds 42, 43, 44: mean selected validation accuracy
+92.25% SGD vs 96.08% AdamW (Naive Bayes 94.50%). Same architecture and
+15-epoch budget. GPU AdamW results pending. The first/selected-checkpoint
+audit checks gradients against NumPy and AdamW updates/moments using
+identical GPU gradients and freshly initialized optimizer state. A
+separate multi-step unit test checks persistent moments. The saved
+checkpoint is for inference, not resumable training. Keep the official
+test set unscored until the recipe is frozen.
 
 
 ## Original research notebooks

@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from llmforge.intent_data import prepare,classification_metrics,fit_naive_bayes,predict_naive_bayes
 from llmforge.opencl_backend import gpu_devices
+from llmforge.opencl_optimizer import AdamW
 from llmforge.opencl_decoder import init_weights,forward,gradients,numpy_step,OpenCLDecoderTrainer,NAMES
 
 SOURCE="https://archive.ics.uci.edu/static/public/570/clinc150.zip"
@@ -42,15 +43,28 @@ def evaluate(x,y,w,label_ids):
 
 
 def audit(tr,x,y,lr):
+    """Independent gradient check and fresh optimizer arithmetic check."""
     tr.set_batch(x,y)
     before=tr.weights()
     expected=gradients(x,y,before)
+    tr.reset_optimizer()
     tr.step(lr)
     after=tr.weights()
+    actual={name:tr._read(tr.g[name],tr.shapes[name]) for name in NAMES}
     for name in NAMES:
-        np.testing.assert_allclose(tr._read(tr.g[name],tr.shapes[name]),expected[name],rtol=1e-3,atol=1e-5)
-        np.testing.assert_allclose(after[name],before[name]-lr*expected[name],rtol=3e-4,atol=2e-5)
+        np.testing.assert_allclose(actual[name],expected[name],rtol=1e-3,atol=1e-5)
+    if tr.optimizer=="adamw":
+        ref=AdamW(before,tr.weight_decay)
+        target=ref.step(before,actual,lr)
+        for name in NAMES:
+            np.testing.assert_allclose(tr._read(tr.m[name],tr.shapes[name]),ref.m[name],rtol=3e-4,atol=1e-7)
+            np.testing.assert_allclose(tr._read(tr.v2[name],tr.shapes[name]),ref.v[name],rtol=3e-4,atol=1e-9)
+    else:
+        target={name:before[name]-lr*expected[name] for name in NAMES}
+    for name in NAMES:
+        np.testing.assert_allclose(after[name],target[name],rtol=3e-4,atol=2e-5)
     tr.reset_weights(before)
+    tr.reset_optimizer()
 
 
 def main():
@@ -61,10 +75,14 @@ def main():
     p.add_argument("--cpu-only",action="store_true")
     p.add_argument("--epochs",type=int,default=15)
     p.add_argument("--batch-size",type=int,default=40)
-    p.add_argument("--lr",type=float,default=.1)
+    p.add_argument("--lr",type=float,default=None)
+    p.add_argument("--optimizer",choices=["sgd","adamw"],default="sgd")
+    p.add_argument("--weight-decay",type=float,default=.01)
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--evaluate-test",action="store_true",help="Only after hyperparameters are frozen")
     args=p.parse_args()
+    if args.lr is None:args.lr=.003 if args.optimizer=="adamw" else .1
+    if not np.isfinite(np.float32(args.weight_decay)) or args.weight_decay<0:p.error("Invalid weight decay")
     if not 1<=args.epochs<=100 or not 1<=args.batch_size<=256 or not np.isfinite(np.float32(args.lr)) or args.lr<=0:
         p.error("Invalid training settings")
     raw,digest=read_data(args.data)
@@ -90,11 +108,13 @@ def main():
     device_name="CPU"
     batch=args.batch_size
     lr=np.float32(args.lr)
+    cpu_optimizer=AdamW(initial,args.weight_decay) if args.optimizer=="adamw" and args.cpu_only else None
+    print("Optimizer:",args.optimizer,"learning rate:",float(lr),"weight decay:",args.weight_decay if args.optimizer=="adamw" else 0)
     if not args.cpu_only:
         devices=[d for d in gpu_devices() if args.device.lower() in d.name.lower()]
         if len(devices)!=1:p.error("Select exactly one matching GPU using --device")
         device_name=devices[0].name
-        tr=OpenCLDecoderTrainer(devices[0],x[:batch],y[:batch],initial)
+        tr=OpenCLDecoderTrainer(devices[0],x[:batch],y[:batch],initial,optimizer=args.optimizer,weight_decay=args.weight_decay)
         audit(tr,x[:batch],y[:batch],lr)
         print("Initial same-state gradients and updates: PASS")
     rng=np.random.default_rng(args.seed)
@@ -107,7 +127,9 @@ def main():
         start=time.perf_counter()
         for i in range(0,len(y),batch):
             ix=order[i:i+batch]
-            if tr is None:w=numpy_step(x[ix],y[ix],w,lr)
+            if tr is None:
+                if cpu_optimizer is None:w=numpy_step(x[ix],y[ix],w,lr)
+                else:w=cpu_optimizer.step(w,gradients(x[ix],y[ix],w),lr)
             else:
                 tr.set_batch(x[ix],y[ix])
                 tr.step(lr)
@@ -129,7 +151,7 @@ def main():
     report={"architecture":"one-block-single-head-postnorm","source":SOURCE,"dataset_sha256":digest,
             "dataset_stats":stats,"labels":labels,"label_ids":label_ids,"vocabulary":vocab,
             "context":x.shape[1],"width":32,"ffn_width":64,"seed":args.seed,"batch_size":batch,
-            "learning_rate":float(lr),"device":device_name,"best_epoch":best_epoch,
+            "learning_rate":float(lr),"optimizer":args.optimizer,"weight_decay":args.weight_decay if args.optimizer=="adamw" else 0,"device":device_name,"best_epoch":best_epoch,
             "initial_validation":initial_val,"baseline_validation":baseline_val,
             "validation":best_metrics,"history":history}
     print("Selected epoch:",best_epoch,"validation:",best_metrics)
