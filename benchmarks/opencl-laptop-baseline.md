@@ -203,3 +203,43 @@ then reduce only occurrences. The default scan remains unchanged.
 Benchmark compares both stages in sum against old kernel event duration,
 and full synchronized training-step wall time against scan and laptop CPU.
 Device execution and performance not yet verified.
+
+## Indexed embedding gradient: AMD laptop benchmark (user-reported)
+
+Commit 1377a02440e22a6461aec719bbf634dcc5ec6014; CLINC subset, batch
+40, 100 AdamW steps per repeat, three alternating-order repeats,
+same initial weights and batches, 5 warmup steps. Indexed-gradient
+unit test passed; both modes passed gradient/update audits.
+
+| Method | Embedding kernel median (ms) | Full step median (ms) |
+|---|---:|---:|
+| Scan | 0.2585925 | 10.5533070 |
+| Indexed (both stages) | 0.3411850 | 11.0478090 |
+| NumPy CPU | — | 2.6950540 |
+
+Indexed vs scan kernel speedup 0.757925x; full training speedup
+0.955240x; indexed vs CPU speedup 0.243945x. The indexed approach is
+slower, despite fewer theoretical comparisons. Causes were not isolated.
+Original scan remains default. This is a workload-specific comparison,
+not a general claim about GPU or CPU hardware.
+
+## Frozen AMD AdamW release candidate: independent test (user-reported)
+
+Source checkpoint SHA256:
+4c2e05fd502c01378e2c89476f0dd2bb43238ed5b6abfd059a5f97c700349aa0.
+Original training commit e834348d38387412232d8b2081c8f9dc0f2c3f55,
+evaluation commit 1377a02440e22a6461aec719bbf634dcc5ec6014.
+Seed 42; selected epoch 3. Re-evaluation of saved checkpoint using
+NumPy, no retraining, confirms identical validation metrics.
+
+| Method | Validation accuracy | Independent test accuracy | Test macro-F1 |
+|---|---:|---:|---:|
+| Majority | 5.00% | 5.00% | 0.0047619 |
+| Naive Bayes | 94.50% | 95.00% | 0.9494302 |
+| LLMForge AdamW | 96.00% | 93.6667% | 0.9352846 |
+
+Test loss 0.2534312308, 562/600 correct. Restricted and unrestricted
+test accuracy identical. Naive Bayes wins on the independent test;
+no superiority or state-of-the-art claim. This 20-class closed-set subset
+is not the full CLINC150 benchmark. Freeze release recipe and report all
+results; no hyperparameter tuning using this test split.

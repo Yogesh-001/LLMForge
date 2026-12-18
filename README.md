@@ -195,6 +195,44 @@ and majority baseline, are written to `test_report.json` locally. This is
 NumPy inference on GPU-trained weights. Do not tune the released recipe
 using its test results. No public model upload is performed by this script.
 
+### First model release: LLMForge-Intent-45K
+
+Frozen AMD checkpoint: 96.00% validation, 93.67% independent test
+(562/600), macro-F1 0.93528. Naive Bayes test 95.00%; the model does not
+beat it. The indexed GPU kernel was also slower than the default scan.
+Both negative results are documented in the benchmark log.
+
+Package the original GPU-trained checkpoint (no training) as a compact
+Safetensors model. The exporter checks the fixed source checkpoint hash,
+dataset hash, saved test report and validation/test metrics, then verifies
+exact tensor round-trip and NumPy inference logits on the validation set.
+It generates a model card, minimal config, original training config,
+evaluation report, requirements and standalone inference script. The
+output contains no raw dataset or credentials.
+
+```bash
+python -m pip install safetensors huggingface_hub
+python -m unittest discover -s tests -p test_intent_export.py -v
+python -m examples.export_clinc_hub
+python outputs/hf/LLMForge-Intent-45K/inference.py "set an alarm for seven"
+```
+
+The frozen weights live on the laptop; tests exercise the export using a
+small fixture. Existing export directories are never overwritten.
+Custom NumPy inference, not Transformers AutoModel or managed serving
+out of the box. No automatic upload. To review the export privately on
+Hugging Face, authenticate locally and substitute your own namespace:
+
+```bash
+hf auth login
+hf upload YOUR_USERNAME/LLMForge-Intent-45K outputs/hf/LLMForge-Intent-45K . --private
+```
+
+Use a new repository ID; the private flag does not change existing
+repository visibility. Choose a model/code license and verify the card
+before changing visibility to public. Dataset attribution is included.
+
+
 
 
 ## Original research notebooks
