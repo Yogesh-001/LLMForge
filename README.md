@@ -52,6 +52,25 @@ python -m examples.opencl_tool_token --cpu-only
 python -m examples.opencl_tool_token --device Iceland
 ```
 
+## Causal attention experiment
+
+The attention-only decoder uses trainable token and position embeddings,
+single-head scaled dot-product attention, a residual output projection and
+cross-entropy. Only last-position queries are required in this one-layer
+fixed-context task. It has no FFN, normalization or autoregressive generation
+loop yet: it is not a full Transformer. GPU code uses explicit manual
+gradients rather than PyTorch autograd.
+
+```bash
+python -m unittest discover -s tests -p test_opencl_attention.py -v
+python -m examples.opencl_attention_tool --cpu-only
+python -m examples.opencl_attention_tool --device Iceland
+```
+
+The dataset is synthetic with held-out entity identifiers and shared
+templates/verbs. Results are engineering validation, not a real-world
+tool-calling benchmark.
+
 ## Original research notebooks
 
 

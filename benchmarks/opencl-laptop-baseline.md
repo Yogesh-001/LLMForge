@@ -52,3 +52,21 @@ Initial held-out MSE: 0.70326769. Forward, dX, dW, weight updates and
 final weights matched the CPU reference on both GPUs within the test
 tolerances. The GPU was slower than NumPy on this small workload; no LLM
 training speed or model accuracy result is inferred from synthetic regression.
+
+## Synthetic tool-token prediction (user-reported)
+
+Commit 48b2b598da7441b0cc6596f86b5c9c9ae80c3f82, FP32.
+180 training prompts, 90 test prompts, 30-token vocabulary, 5,760 trainable
+parameters, 200 full-batch SGD updates. Identifiers are held out, but verbs
+and templates are shared. All three token tests passed in 9.526 seconds.
+
+| Backend | Avg step wall time (ms) | Held-out loss | Held-out accuracy |
+|---|---:|---:|---:|
+| CPU NumPy | 0.516363 | 0.0529155470 | 100% |
+| Intel UHD 620 | 1.781354 | 0.0529155247 | 100% |
+| AMD Iceland | 1.174117 | 0.0529155321 | 100% |
+
+Initial held-out loss 3.40575051; accuracy 2.22% (2/90).
+First and final GPU parameter updates matched NumPy on both GPUs.
+GPU-trained weights were evaluated with NumPy. These are synthetic routing
+results, not a general LLM/tool-calling benchmark. CPU remains faster.
