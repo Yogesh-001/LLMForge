@@ -93,3 +93,21 @@ drift of 0.00924736 at step 300 at lr=0.4. Both CPU paths scored 100% on
 the synthetic holdout. This shows sensitivity to rounding but does not prove
 GPU kernels correct. Same-state gradient diagnostics are required; the
 original final-weight check is preserved.
+
+## Attention same-state gradient diagnostic (user-reported)
+
+Commit 1bdb465499fb3ed984c5b07de38d6ad4f561bb2a; FP32 lr=0.4, 300 updates,
+nine checks at steps 1, 5, 20, 50, 75, 100, 150, 200 and 300. Each check
+compared logits, all seven gradient matrices and parameter updates with
+NumPy initialized from the *same* pre-update GPU weights.
+
+| Backend | Same-state checks | Maximum observed gradient absolute error | Independent final max weight diff | Held-out loss | Held-out accuracy |
+|---|---|---:|---:|---:|---:|
+| CPU | Reference | — | — | 0.0038492626 | 100% |
+| Intel | 9/9 pass | 1.4528632e-7 | 0.0076687634 | 0.0038402795 | 100% |
+| AMD | 9/9 pass | 1.4901161e-7 | 0.011626631 | 0.0038077359 | 100% |
+
+Independent final-weight tolerance failed on both GPUs, as documented.
+A CPU-only one-ULP perturbation produced 0.0092473626 final max drift
+with the same 100% accuracy. Evidence supports FP32 trajectory sensitivity;
+it does not establish bitwise reproducibility or correctness for all inputs.

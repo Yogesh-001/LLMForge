@@ -118,7 +118,7 @@ def _validate(ids, labels, w):
     return np.ascontiguousarray(ids,np.int32), np.ascontiguousarray(labels,np.int32)
 
 
-def forward(ids,w):
+def attention_features(ids,w):
     b,t = ids.shape
     d = w["E"].shape[1]
     x = w["E"][ids] + w["P"][None,:,:]
@@ -133,8 +133,12 @@ def forward(ids,w):
     p /= p.sum(1,keepdims=True)
     c = (p[:,:,None]*v).sum(1)
     h = c@w["O"]+last
-    z = h@w["U"]
-    return z,(x,last,q,k,v,p,c,h)
+    return x,last,q,k,v,p,c,h
+
+
+def forward(ids,w):
+    cache=attention_features(ids,w)
+    return cache[-1]@w["U"],cache
 
 
 def objective(ids,labels,w):
@@ -182,7 +186,7 @@ class OpenCLAttentionTrainer:
     _read=OpenCLLinearTrainer._read
     finish=OpenCLLinearTrainer.finish
 
-    def __init__(self,device,ids,labels,w,tile=16):
+    def __init__(self,device,ids,labels,w,tile=16,kernel_source=ATTENTION_SOURCE):
         import pyopencl as cl
         ids,labels=_validate(ids,labels,w)
         if (tile not in (8,16) or tile*tile>device.max_work_group_size
@@ -194,7 +198,7 @@ class OpenCLAttentionTrainer:
         self.shapes={name:w[name].shape for name in NAMES}
         self.context=cl.Context([device])
         self.queue=cl.CommandQueue(self.context)
-        self.program=cl.Program(self.context,ATTENTION_SOURCE).build(options=[f"-DTILE={tile}"])
+        self.program=cl.Program(self.context,kernel_source).build(options=[f"-DTILE={tile}"])
         for name in ("gemm","ce_gradient","sgd","embed","last_position","attention_forward",
                      "attention_backward","add_inplace","add_last","embedding_gradient","position_gradient"):
             setattr(self,name,cl.Kernel(self.program,name))

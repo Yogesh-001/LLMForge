@@ -82,6 +82,23 @@ GPU logits/gradient/update comparisons at several checkpoints. Independent
 final-weight tolerances remain unchanged and failures remain visible.
 
 
+## One-block decoder experiment
+
+The experimental OpenCL decoder adds trainable RMSNorm scales, a SwiGLU
+feed-forward block and residual connections to the single-head attention
+prototype. It computes the last position of one block and trains via manual
+FP32 backpropagation. This is not a stacked or production LLM. It uses the
+same synthetic routing dataset, and separately checks same-state first/final
+gradients instead of requiring identical independent parameter trajectories.
+
+```bash
+python -m unittest discover -s tests -p test_opencl_decoder.py -v
+python -m examples.opencl_decoder_tool --device Iceland --save-dir outputs/opencl-decoder
+```
+
+The optional local checkpoint contains NumPy weights and JSON configuration;
+it is not Hugging Face-compatible inference packaging.
+
 ## Original research notebooks
 
 
