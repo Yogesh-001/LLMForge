@@ -1,8 +1,32 @@
-# 🧠 End-to-End LLM: From Pretraining to Alignment
+# LLMForge — Language Model Development Framework
+
+LLMForge is evolving from research notebooks into a reusable framework for developing, training, evaluating and eventually distributing language models. Models produced by the framework are separate artifacts.
+
+## V2 foundation (development branch)
+
+- Installable Python package and public API: `Forge`, `ModelConfig`, `PretrainConfig`, `pack_tokens`.
+- Existing custom decoder-only Transformer with corrected interleaved RoPE, padding-mask handling and FP32 RMS normalization.
+- Bounded in-memory pretraining with AdamW, gradient accumulation, clipping, real target-token and throughput accounting, and validation perplexity.
+- Local weight/config/metric save and load, plus regression tests and a CPU smoke example.
+
+```bash
+python -m pip install -e .
+python -m unittest discover -s tests -v
+python examples/cpu_pilot.py
+```
+
+The smoke example uses synthetic token IDs to validate engineering behavior; it is not a trained language-model release or benchmark. Pretraining currently accepts already-tokenized fixed-length blocks. The existing tokenizer and dataset modules remain available via the optional `data` dependencies. A unified text/tokenizer pipeline, streaming dataset snapshots, mixed precision and precise training-state resume, Hugging Face export, and connected SFT/DPO stages are subsequent milestones. The legacy post-training notebooks use external base models unless explicitly reconfigured.
+
+No full-scale run or benchmark is claimed. The 125M target is a reference model to be trained and published only after the framework is validated.
+
+---
+
+## Original research notebooks
+
 
 A professional portfolio project demonstrating the **complete LLM lifecycle** — from training a tokenizer and building a transformer architecture from scratch, to pretraining, instruction tuning, and preference alignment.
 
-> **Every component is built from first principles** using modern architectural innovations (RoPE, RMSNorm, SwiGLU, GQA) matching the design of LLaMA 3, Mistral, and Gemma.
+The core Transformer is implemented in PyTorch using RoPE, RMSNorm, SwiGLU and GQA. Existing notebooks use established libraries for later training stages.
 
 ---
 
@@ -63,8 +87,8 @@ Our model upgrades the classic GPT-2 architecture with 4 innovations used in pro
 
 ```bash
 # Clone the repository
-git clone <repo-url>
-cd "Pre-train LLM"
+git clone https://github.com/Yogesh-001/LLMForge.git
+cd LLMForge
 
 # Install dependencies
 pip install -r requirements.txt
@@ -143,8 +167,8 @@ Pre-train LLM/
 
 | Metric | Value |
 |--------|-------|
-| Total tokens trained | ~1.6B |
-| Training time | ~10-20 hours |
+| Planned token budget | ~1.6B (not measured) |
+| Training time | Not measured |
 | Final training loss | — |
 | Final perplexity | — |
 

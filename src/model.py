@@ -61,9 +61,8 @@ class RMSNorm(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # Calculate RMS: sqrt(mean(x²) + ε)
-        rms = torch.sqrt(x.pow(2).mean(dim=-1, keepdim=True) + self.eps)
-        # Normalize and scale
-        return (x / rms) * self.weight
+        normalized = x.float() * torch.rsqrt(x.float().square().mean(dim=-1, keepdim=True) + self.eps)
+        return (normalized * self.weight.float()).to(x.dtype)
 
 
 # ============================================================================
@@ -109,7 +108,7 @@ def precompute_rope_frequencies(
     angles = torch.outer(positions, freq)
 
     # Duplicate to cover full head_dim: [max_seq_len, head_dim]
-    angles = torch.cat([angles, angles], dim=-1)
+    angles = angles.repeat_interleave(2, dim=-1)
 
     return angles.cos(), angles.sin()
 
@@ -137,7 +136,7 @@ def apply_rope(
     seq_len = x.shape[2]
 
     # Slice to actual sequence length and reshape for broadcasting
-    cos = cos[:seq_len].unsqueeze(0).unsqueeze(0)  # [1, 1, seq_len, head_dim]
+    cos = cos[:seq_len].unsqueeze(0).unsqueeze(0).to(dtype=x.dtype)
     sin = sin[:seq_len].unsqueeze(0).unsqueeze(0)
 
     # Split into even and odd dimension pairs and rotate
@@ -300,11 +299,11 @@ class GroupedQueryAttention(nn.Module):
 
         # Apply causal mask
         if attention_mask is not None:
-            attn_weights = attn_weights + attention_mask
+            attn_weights = attn_weights + attention_mask.to(attn_weights.dtype)
 
         # Softmax + dropout
         attn_weights = F.softmax(attn_weights, dim=-1, dtype=torch.float32).to(q.dtype)
-        attn_weights = self.attn_dropout(attn_weights)
+        attn_weights = self.attn_dropout(torch.nan_to_num(attn_weights, nan=0.0))
 
         # Weighted sum of values
         # [batch, num_heads, seq_len, head_dim]
@@ -503,6 +502,8 @@ class ModernGPT(nn.Module):
                 - loss: scalar (if labels provided)
         """
         batch_size, seq_len = input_ids.shape
+        if not 0 < seq_len <= self.config.max_position_embeddings:
+            raise ValueError("Input length must be within configured context length")
         device = input_ids.device
 
         # Token embeddings
@@ -511,6 +512,19 @@ class ModernGPT(nn.Module):
 
         # Create causal mask
         causal_mask = self._create_causal_mask(seq_len, device, x.dtype)
+        if attention_mask is not None:
+            if attention_mask.shape != input_ids.shape:
+                raise ValueError("attention_mask must match input_ids shape")
+            valid = attention_mask.to(device=device, dtype=torch.bool)
+            causal_mask = causal_mask.masked_fill(~valid[:, None, None, :], float("-inf"))
+            # Padded queries cannot attend anywhere; zero their attention scores
+            # before softmax to avoid NaN gradients for fully masked rows.
+            causal_mask = causal_mask.masked_fill(~valid[:, None, :, None], 0.0)
+            if labels is not None:
+                labels = labels.masked_fill(~valid, -100)
+                # Do not predict the first real token from a left-padding query.
+                labels = labels.clone()
+                labels[:, 1:] = labels[:, 1:].masked_fill(~valid[:, :-1], -100)
 
         # Get RoPE frequencies for this device
         cos = self.rope_cos.to(device)
@@ -534,6 +548,8 @@ class ModernGPT(nn.Module):
             # labels: [batch, seq_len] → [batch, seq_len-1]
             shift_logits = logits[..., :-1, :].contiguous()
             shift_labels = labels[..., 1:].contiguous()
+            if not (shift_labels != -100).any():
+                raise ValueError("No valid next-token targets in batch")
 
             loss = F.cross_entropy(
                 shift_logits.view(-1, self.config.vocab_size),
