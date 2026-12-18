@@ -34,3 +34,21 @@ AMD naive vs tiled at 16x16: 2.62x kernel-only speedup, 61.8% time reduction.
 CPU was still faster than the best GPU end-to-end path. These measurements
 do **not** establish a speedup for LLM training. The next experiment is
 GPU-resident linear training with forward, backward, and parameter updates.
+
+## GPU-resident linear training (user-reported)
+
+Commit 3c2d17d8b914198f92123784a807586c22f5f550; FP32, tile=16,
+X=(129,65), W=(65,33), 50 full-batch SGD steps, no host tensor copies within
+timed GPU training. All four unittest cases passed in 10.877 seconds,
+including device/shape/tile gradient checks on both GPUs.
+
+| Backend | One-time GPU setup/upload (ms) | Avg training-step wall time (ms) | Held-out MSE |
+|---|---:|---:|---:|
+| CPU NumPy | Not measured | 0.055152 | 0.12133355 |
+| Intel UHD 620 | 24.251300 | 0.696492 | 0.12133355 |
+| AMD Iceland | 320.881800 | 0.477728 | 0.12133355 |
+
+Initial held-out MSE: 0.70326769. Forward, dX, dW, weight updates and
+final weights matched the CPU reference on both GPUs within the test
+tolerances. The GPU was slower than NumPy on this small workload; no LLM
+training speed or model accuracy result is inferred from synthetic regression.

@@ -38,6 +38,20 @@ The synthetic linear regression example compares forward/backward/weight updates
 
 ---
 
+## Synthetic tool-token training experiment
+
+A fixed-context, one-hidden-layer neural token classifier trains on synthetic
+tool-routing prompts with cross-entropy, tanh and SGD. Its OpenCL backend
+keeps intermediate tensors and weights resident on the GPU. This is a
+small correctness milestone, not a Transformer or real tool-calling benchmark.
+Validation holds out entity identifiers; intent verbs and templates are shared.
+
+```bash
+python -m unittest discover -s tests -p test_opencl_token.py -v
+python -m examples.opencl_tool_token --cpu-only
+python -m examples.opencl_tool_token --device Iceland
+```
+
 ## Original research notebooks
 
 
