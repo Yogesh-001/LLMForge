@@ -197,6 +197,9 @@ def main():
     if args.ids is None:
         from tokenizers import Tokenizer
         tok=Tokenizer.from_file(str(Path(args.model_dir)/"tokenizer.json"))
+        # Tokenizers v1 separates the editable config from encode/decode.
+        if not hasattr(tok, "encode"):
+            tok=tok.compile()
         ids=tok.encode(args.text,add_special_tokens=False).ids
     else:ids=args.ids
     devices=[d for d in gpu_devices() if args.device.lower() in d.name.lower()]
