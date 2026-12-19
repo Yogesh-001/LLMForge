@@ -9,6 +9,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import shutil
 from pathlib import Path
 import time
 import numpy as np
@@ -136,6 +137,51 @@ def doctor_record(case,observed,kind):
                            ("clean_control" if kind=="no_failure" else "controlled_restoration")}
 
 
+def recover_attempts(path,cases):
+    """Accept only a validated, ordered prefix of the regenerated collection."""
+    if not path.exists():return [],False
+    raw=path.read_bytes();lines=raw.splitlines(keepends=True);rows=[];repair=False
+    for i,line in enumerate(lines):
+        if not line.strip():continue
+        try:row=json.loads(line)
+        except (ValueError,UnicodeError):
+            if i==len(lines)-1 and not line.endswith(b"\n"):
+                repair=True;break
+            raise ValueError(f"Corrupt completed attempt line {i+1}")
+        j=len(rows)
+        if j>=len(cases):raise ValueError("Too many saved attempts")
+        c=cases[j]
+        if any(row.get(k)!=v for k,v in c.items()):raise ValueError(f"Saved scenario mismatch at attempt {j+1}")
+        if row.get("clean_prompt")!=patient_prompt(c,c["clean_records"]) or row.get("faulty_prompt")!=patient_prompt(c,c["faulty_records"]):
+            raise ValueError(f"Saved prompt mismatch at attempt {j+1}")
+        clean=row["clean"]["choice"];faulty=row["faulty"]["choice"];restore=row["restoration"]
+        expected=c["expected"]
+        if clean!=expected:status="clean_incorrect"
+        elif faulty==expected:status="fault_did_not_change_correctness"
+        else:
+            if restore is None:raise ValueError("Missing restoration")
+            status="confirmed" if restore["choice"]==expected else "restoration_failed"
+        if row["status"]!=status:raise ValueError("Saved outcome mismatch")
+        rows.append(row)
+    return rows,repair or bool(raw and not raw.endswith(b"\n"))
+
+def diagnosis_rows(row):
+    if row["status"]!="confirmed":return []
+    return [doctor_record(row,row["clean"] if kind=="no_failure" else row["faulty"],kind)
+            for kind in (row["fault"],"no_failure","insufficient_evidence")]
+
+def replace_jsonl(path,rows):
+    tmp=path.with_suffix(path.suffix+".tmp")
+    with tmp.open("w",encoding="utf-8") as f:
+        for row in rows:f.write(json.dumps(row)+"\n")
+    tmp.replace(path)
+
+def stage_predict(patient,tok,prompt,pad,index,total,stage,trace):
+    if trace:print(f"  {index}/{total} {stage}: starting",flush=True)
+    result=patient.predict(tok,prompt,pad)
+    if trace:print(f"  {index}/{total} {stage}: finished in {result['seconds']:.2f}s",flush=True)
+    return result
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model-dir",required=True);p.add_argument("--device",default="Iceland")
@@ -143,10 +189,14 @@ def main():
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--style",choices=("mapped","direct","auto"),default="mapped")
     p.add_argument("--min-clean",type=float,default=.75,help="Minimum clean accuracy in train-only calibration for --style auto")
+    p.add_argument("--resume",action="store_true",help="Resume an existing mapped/direct collection; stop any previous writer first")
+    p.add_argument("--trace-stages",action="store_true",help="Log each clean/fault/restoration forward pass before launch")
     args=p.parse_args()
     if not 1<=args.per_fault<=200 or not 0<=args.seed<100000000 or not 0<=args.min_clean<=1:p.error("per-fault 1..200; seed 0..99999999; min-clean 0..1")
     folder=Path(args.save_dir)
-    if folder.exists():p.error("save-dir already exists; choose a new directory")
+    if args.resume:
+        if not folder.is_dir() or args.style=="auto":p.error("resume requires an existing folder and explicit mapped/direct style")
+    elif folder.exists():p.error("save-dir already exists; choose a new directory")
     from tokenizers import Tokenizer
     tok=Tokenizer.from_file(str(Path(args.model_dir)/"tokenizer.json"))
     if not hasattr(tok,"encode"):tok=tok.compile()
@@ -164,10 +214,11 @@ def main():
                 for c in all_cases for key in ("clean_records","faulty_records"))
     if longest>min(256,ck.config['max_position_embeddings']):raise SystemExit(f"Longest patient prompt={longest}; exceeds probe context limit of 256")
     print(f"Cases per collection={12*args.per_fault}, longest patient prompt={longest}, seed={args.seed}")
-    patient=Patient(devices[0],ck,[pad]*longest)
-    folder.mkdir(parents=True,exist_ok=False)
+    patient=None
+    if not args.resume:folder.mkdir(parents=True,exist_ok=False)
     selected=args.style
     if args.style=="auto":
+        patient=Patient(devices[0],ck,[pad]*longest)
         results={}
         for style,items in calibration.items():
             observations=[]
@@ -194,35 +245,55 @@ def main():
           "evaluation":"unconstrained greedy first token; exact A/B/C/D, invalid tokens count as incorrect",
           "verification":"correct clean run, incorrect perturbed run, correct separate restoration run",
           "doctor_record_schema":2,"scope":"synthetic controlled patient tasks; not production incidents; selection bias expected"}
-    (folder/"metadata.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
-    counters=Counter();labels=Counter();begin=time.perf_counter()
-    with (folder/"attempts.jsonl").open("w",encoding="utf-8") as attempts, (folder/"diagnoses.jsonl").open("w",encoding="utf-8") as diagnoses:
-        for index,c in enumerate(cases,1):
+    attempt_path=folder/"attempts.jsonl";diagnosis_path=folder/"diagnoses.jsonl"
+    saved=[];repair=False
+    if args.resume:
+        existing=json.loads((folder/"metadata.json").read_text(encoding="utf-8"))
+        if existing!=meta:raise ValueError("Resume metadata mismatch: use original seed/style/count/checkpoint/schema")
+        saved,repair=recover_attempts(attempt_path,cases)
+        print(f"Resume validated: {len(saved)}/{len(cases)} complete attempts.",flush=True)
+    else:
+        (folder/"metadata.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
+    if len(saved)<len(cases) and patient is None:patient=Patient(devices[0],ck,[pad]*longest)
+    if args.resume:
+        if repair:
+            backup=attempt_path.with_suffix(".jsonl.interrupted.bak")
+            if backup.exists():raise ValueError("Interrupted backup already exists; preserve it before another repair")
+            shutil.copy2(attempt_path,backup)
+            replace_jsonl(attempt_path,saved)
+        # Attempts are authoritative; rebuild derived records even if interruption
+        # happened between the attempt and diagnosis flushes.
+        replace_jsonl(diagnosis_path,(r for row in saved for r in diagnosis_rows(row)))
+    counters=Counter((r["split"],r["fault"],r["status"]) for r in saved)
+    labels=Counter((r["split"],r["output"]["diagnosis"]) for row in saved for r in diagnosis_rows(row))
+    begin=time.perf_counter()
+    mode="a" if args.resume else "w"
+    with attempt_path.open(mode,encoding="utf-8") as attempts, diagnosis_path.open(mode,encoding="utf-8") as diagnoses:
+        for index,c in enumerate(cases[len(saved):],len(saved)+1):
             clean_prompt=patient_prompt(c,c["clean_records"]);fault_prompt=patient_prompt(c,c["faulty_records"])
-            clean=patient.predict(tok,clean_prompt,pad);faulty=patient.predict(tok,fault_prompt,pad)
+            clean=stage_predict(patient,tok,clean_prompt,pad,index,len(cases),"clean",args.trace_stages)
+            faulty=stage_predict(patient,tok,fault_prompt,pad,index,len(cases),"fault",args.trace_stages)
             recovery=None;expected=c["expected"]
             if clean["choice"]!=expected:status="clean_incorrect"
             elif faulty["choice"]==expected:status="fault_did_not_change_correctness"
             else:
-                recovery=patient.predict(tok,clean_prompt,pad)
+                recovery=stage_predict(patient,tok,clean_prompt,pad,index,len(cases),"restoration",args.trace_stages)
                 status="confirmed" if recovery["choice"]==expected else "restoration_failed"
             counters[(c["split"],c["fault"],status)]+=1
-            attempts.write(json.dumps({**c,"clean_prompt":clean_prompt,"faulty_prompt":fault_prompt,
-                                       "clean":clean,"faulty":faulty,"restoration":recovery,"status":status})+"\n")
-            attempts.flush()
-            if status=="confirmed":
-                kinds=[c["fault"],"no_failure","insufficient_evidence"]
-                for kind in kinds:
-                    obs=clean if kind=="no_failure" else faulty
-                    record=doctor_record(c,obs,kind)
-                    diagnoses.write(json.dumps(record)+"\n");labels[(c["split"],kind)]+=1
-                diagnoses.flush()
+            row={**c,"clean_prompt":clean_prompt,"faulty_prompt":fault_prompt,
+                 "clean":clean,"faulty":faulty,"restoration":recovery,"status":status}
+            attempts.write(json.dumps(row)+"\n");attempts.flush()
+            for record in diagnosis_rows(row):
+                diagnoses.write(json.dumps(record)+"\n")
+                labels[(c["split"],record["output"]["diagnosis"])]+=1
+            diagnoses.flush()
             print(f"{index}/{len(cases)} {c['case_id']} expected={expected} "
                   f"clean={clean['choice']} faulty={faulty['choice']} status={status}",flush=True)
     clean_correct=sum(v for (split,fault,status),v in counters.items() if status!="clean_incorrect")
     confirmed=sum(v for (split,fault,status),v in counters.items() if status=="confirmed")
     summary={"attempts":len(cases),"selected_style":selected,"clean_correct":clean_correct,"confirmed":confirmed,
              "clean_accuracy":clean_correct/len(cases),"confirmation_rate":confirmed/len(cases),"elapsed_seconds":time.perf_counter()-begin,
+             "elapsed_scope":"current invocation only","resumed_attempts":len(saved),
              "status_counts":{"|".join(k):v for k,v in sorted(counters.items())},
              "diagnosis_counts":{"|".join(k):v for k,v in sorted(labels.items())}}
     (folder/"summary.json").write_text(json.dumps(summary,indent=2),encoding="utf-8")
