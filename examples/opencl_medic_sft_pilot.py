@@ -19,6 +19,42 @@ from llmforge.opencl_gqa import reference as gqa
 from llmforge.opencl_optimizer import AdamW,BETA1,BETA2,EPSILON,corrections
 
 EXTRA=r"""
+
+#define CE_WG 128
+__kernel void ce_gradient_parallel(__global const float *z,
+    __global const int *labels,__global float *dz,int rows,int cols) {
+    int r=get_group_id(0),lane=get_local_id(0),base=r*cols;
+    __local float work[CE_WG];
+    float mx=-INFINITY;
+    for(int c=lane;c<cols;c+=CE_WG) mx=fmax(mx,z[base+c]);
+    work[lane]=mx;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for(int stride=CE_WG/2;stride>0;stride/=2){
+        if(lane<stride)work[lane]=fmax(work[lane],work[lane+stride]);
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    mx=work[0];
+    // Every lane must read max before work[] is reused for the sum.
+    barrier(CLK_LOCAL_MEM_FENCE);
+    float sum=0.0f, correction=0.0f;
+    for(int c=lane;c<cols;c+=CE_WG){
+        float y=exp(z[base+c]-mx)-correction;
+        float next=sum+y;
+        correction=(next-sum)-y;
+        sum=next;
+    }
+    work[lane]=sum;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for(int stride=CE_WG/2;stride>0;stride/=2){
+        if(lane<stride)work[lane]+=work[lane+stride];
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    float inv=1.0f/work[0];
+    for(int c=lane;c<cols;c+=CE_WG){
+        float prob=exp(z[base+c]-mx)*inv;
+        dz[base+c]=(prob-(c==labels[r]?1.0f:0.0f))/(float)rows;
+    }
+}
 __kernel void gather_answers(__global const float *x,__global const int *pos,
     __global float *y,int d){
     int i=get_global_id(0);y[i]=x[pos[i/d]*d+i%d];
@@ -115,6 +151,9 @@ class StackPilot(LastBlock):
                     "dy":cap*self.v,"dselected":cap*d,"pos":cap,"labels":cap}.items()}
         prog=cl.Program(self.ctx,EXTRA).build();self.head_program=prog
         self.gather=cl.Kernel(prog,"gather_answers");self.scatter=cl.Kernel(prog,"scatter_answers")
+        if device.max_work_group_size<128 or device.max_work_item_sizes[0]<128:
+            raise ValueError("Parallel vocabulary CE requires 128 work-items")
+        self.ce_parallel=cl.Kernel(prog,"ce_gradient_parallel")
         self.queue.finish()
 
     def select(self,i):
@@ -190,7 +229,7 @@ class StackPilot(LastBlock):
 
     def backward_case(self,case,logits,audit=False):
         pos,labels=case[1:];n=len(labels);H=self.head;t,d=self.t,self.d
-        self.top("ce_gradient",n,H["logits"],H["labels"],H["dy"],np.int32(n),np.int32(self.v))
+        self.ce_parallel(self.queue,(n*128,),(128,),H["logits"],H["labels"],H["dy"],np.int32(n),np.int32(self.v))
         self.base_dx(H["dy"],self.embedding,H["dselected"],n,d,self.v)
         self.scatter(self.queue,(t*d,),None,H["dselected"],H["pos"],self.p["dfin"],np.int32(d),np.int32(n))
         self.top("rms_backward",t,self.states[-1],self.final_norm,self.p["rf"],self.p["dfin"],self.upstream,np.int32(d))
