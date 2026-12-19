@@ -71,8 +71,8 @@ class QwenForward:
         if device.max_work_group_size<256 or min(device.max_work_item_sizes[:2])<16 or device.local_mem_size<2048:
             raise ValueError("16x16 tile unsupported")
         self.tokens=np.ascontiguousarray(tokens,np.int32)
-        if self.tokens.ndim!=1 or not 1<=len(self.tokens)<=128 or self.tokens.min()<0 or self.tokens.max()>=self.v:
-            raise ValueError("Expected 1..128 valid tokens")
+        if self.tokens.ndim!=1 or not 1<=len(self.tokens)<=min(256, c['max_position_embeddings']) or self.tokens.min()<0 or self.tokens.max()>=self.v:
+            raise ValueError("Expected 1..256 valid tokens within checkpoint context limit")
         self.t=len(tokens); self.ctx=cl.Context([device]);self.queue=cl.CommandQueue(self.ctx)
         self.program=cl.Program(self.ctx,LINEAR_SOURCE+EXTRA).build(options=["-DTILE=16"])
         self.kernel={k:cl.Kernel(self.program,k) for k in ("qgemm","axpy","quant_embed","qwen_norm","qwen_bias","qwen_swiglu","qwen_last")}
