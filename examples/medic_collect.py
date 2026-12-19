@@ -115,7 +115,7 @@ def doctor_record(case,observed,kind):
     """Input excludes intervention outcome and hidden fault label."""
     choices="A, B, C, D (direct record codes)" if case.get("style")=="direct" else "; ".join(f"{x}={v}" for x,v in zip(LETTERS,case["options"]))
     if kind=="insufficient_evidence":
-        logs="The original prompt and retrieved records are unavailable."
+        logs=("Reported question: "+case["question"]+"\nThe full original prompt and retrieved records are unavailable.")
         test="Inspect the original prompt, retrieval results and model configuration."
         treatment="Do not prescribe a correction until the missing evidence is collected."
     else:
@@ -193,7 +193,7 @@ def main():
           "split_families":{k:[x[0] for x in v] for k,v in FAMILIES.items()},
           "evaluation":"unconstrained greedy first token; exact A/B/C/D, invalid tokens count as incorrect",
           "verification":"correct clean run, incorrect perturbed run, correct separate restoration run",
-          "scope":"synthetic controlled patient tasks; not production incidents; selection bias expected"}
+          "doctor_record_schema":2,"scope":"synthetic controlled patient tasks; not production incidents; selection bias expected"}
     (folder/"metadata.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
     counters=Counter();labels=Counter();begin=time.perf_counter()
     with (folder/"attempts.jsonl").open("w",encoding="utf-8") as attempts, (folder/"diagnoses.jsonl").open("w",encoding="utf-8") as diagnoses:
