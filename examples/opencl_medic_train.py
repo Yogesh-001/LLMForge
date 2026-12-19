@@ -71,6 +71,32 @@ def encode(tok,r):
     if full[:len(start)]!=start or len(full)<=len(start):raise ValueError("Prompt/answer token boundary changed")
     return start,full
 
+def diagnosis_mask(tok,r,start,full):
+    # Include the diagnosis value (and line break if tokenized together).
+    prefix=render_prompt(r)+"Diagnosis:"
+    pre=tok.encode(prefix,add_special_tokens=False).ids
+    label_text=prefix+" "+r["output"]["diagnosis"]
+    end=tok.encode(label_text,add_special_tokens=False).ids
+    if full[:len(end)]!=end:
+        end=tok.encode(label_text+"\n",add_special_tokens=False).ids
+    if full[:len(pre)]!=pre or full[:len(end)]!=end or not len(start)<=len(pre)<len(end)<=len(full):
+        raise ValueError("Diagnosis token boundary changed; refuse misaligned supervision")
+    mask=np.zeros(len(full)-len(start),dtype=bool)
+    mask[len(pre)-len(start):len(end)-len(start)]=True
+    return mask
+
+def epoch_indices(rows,rng,balance=False):
+    if not balance:return rng.permutation(len(rows)).tolist()
+    buckets=defaultdict(list)
+    for i,r in enumerate(rows):buckets[r["output"]["diagnosis"]].append(i)
+    labels=sorted(buckets);pools={k:[] for k in labels};out=[]
+    while len(out)<len(rows):
+        for k in rng.permutation(labels):
+            if not pools[k]:pools[k]=rng.permutation(buckets[k]).tolist()
+            out.append(pools[k].pop())
+            if len(out)==len(rows):break
+    return out
+
 def pack(start,full,context,pad):
     if len(full)-1>context:raise ValueError("Example too long; loss must not be silently truncated")
     tokens=np.full(context,pad,np.int32);tokens[:len(full)-1]=full[:-1]
@@ -116,16 +142,19 @@ def classification_metrics(predictions):
             "supported_labels":labels,"missing_labels":sorted(set(LABELS)-set(labels)),
             "confusion":{"|".join(k):v for k,v in sorted(confusion.items())}}
 
-def evaluate(model,tok,rows,cases,pad,decode=True):
-    total=np.zeros(3,np.float64);predictions=[]
-    for row,case in zip(rows,cases):
-        total+=stats(model.forward_case(case),case[2])
+def evaluate(model,tok,rows,cases,pad,decode=True,masks=None):
+    total=np.zeros(3,np.float64);diag=np.zeros(3,np.float64);predictions=[]
+    for i,(row,case) in enumerate(zip(rows,cases)):
+        logits=model.forward_case(case);total+=stats(logits,case[2])
+        if masks is not None:
+            m=masks[i];diag+=stats(logits[m],case[2][m])
         if decode:
             pred=choose_label(model,tok,row,pad)
             predictions.append({"case_id":row["case_id"],"source_case":row["source_case"],
                                 "expected":row["output"]["diagnosis"],"predicted":pred})
     result={"answer_ce":float(total[0]/total[2]),"teacher_forced_token_accuracy":float(total[1]/total[2]),
             "answer_tokens":int(total[2])}
+    if masks is not None:result["diagnosis_token_ce"]=float(diag[0]/diag[2]);result["diagnosis_token_accuracy"]=float(diag[1]/diag[2])
     if decode:result["constrained_diagnosis"]=classification_metrics(predictions)
     return result,predictions
 
@@ -138,7 +167,10 @@ def main():
     p.add_argument("--epochs",type=int,default=2);p.add_argument("--context",type=int,default=0)
     p.add_argument("--lr",type=float,default=.0002)
     p.add_argument("--skip-label-eval",action="store_true",help="Skip constrained diagnosis selection, only evaluate answer CE")
+    p.add_argument("--diagnosis-weight",type=float,default=1.,help="Relative CE weight for diagnosis value tokens")
+    p.add_argument("--balance-labels",action="store_true",help="Sample label-balanced rounds with original epoch update budget")
     args=p.parse_args()
+    if not 1<=args.diagnosis_weight<=32:p.error("diagnosis-weight must be 1..32")
     if not 1<=args.layers<=4 or not 2<=args.rank<=16 or not 1<=args.epochs<=10 or not 0<args.lr<=.01:
         p.error("layers 1..4; rank 2..16; epochs 1..10; lr >0..0.01")
     out=Path(args.save_dir)
@@ -148,6 +180,7 @@ def main():
     if not hasattr(tok,"encode"):tok=tok.compile()
     sets,digest=load_dataset(args.dataset)
     encoded={k:[encode(tok,r) for r in rows] for k,rows in sets.items()}
+    masks={k:[diagnosis_mask(tok,r,*e) for r,e in zip(sets[k],encoded[k])] for k in sets}
     needed=max(len(full)-1 for rows in encoded.values() for _,full in rows)
     # Extra room for constrained label prefixes is covered by full supervised output.
     context=args.context or ((needed+15)//16)*16
@@ -161,27 +194,33 @@ def main():
         print(f"{split}: {len(rows)} records / {len({r['source_case'] for r in rows})} source cases",
               dict(Counter(r["output"]["diagnosis"] for r in rows)))
     print("Test split excluded. Context:",context,"Max supervised tokens:",cap)
+    overlap={r["input"] for r in sets["train"]}&{r["input"] for r in sets["validation"]}
+    print("Exact train/validation input overlap:",len(overlap),"| diagnosis weight:",args.diagnosis_weight,"| balanced labels:",args.balance_labels)
+    if overlap and args.balance_labels:raise ValueError("Use a fresh collection without exact cross-split input overlap")
     model=StackPilot(devices[0],ck,packed["train"][0],args.rank,args.layers,cap)
     params=sum(int(np.prod(s)) for s in model.shapes.values())*args.layers
     print(f"Frozen parameters={model.param_count:,}; trainable={params:,}; logical GPU buffers={model.bytes/1024**2:.2f} MiB")
     out.mkdir(parents=True,exist_ok=False)
-    base,base_preds=evaluate(model,tok,sets["validation"],packed["validation"],pad,not args.skip_label_eval)
+    base,base_preds=evaluate(model,tok,sets["validation"],packed["validation"],pad,not args.skip_label_eval,masks["validation"])
     print("BASE VALIDATION:",json.dumps(base),flush=True)
     (out/"base_validation_predictions.json").write_text(json.dumps(base_preds,indent=2),encoding="utf-8")
     rng=np.random.default_rng(42);times=[];history=[];lr=np.float32(args.lr)
     for epoch in range(args.epochs):
         agg=np.zeros(3,np.float64)
-        for i in rng.permutation(len(packed["train"])):
+        order=epoch_indices(sets["train"],rng,args.balance_labels)
+        sampled=Counter(sets["train"][i]["output"]["diagnosis"] for i in order)
+        for i in order:
             case=packed["train"][i];start=time.perf_counter()
             logits=model.forward_case(case)
-            model.backward_case(case,logits,audit=model.stepnum==0)
+            weights=np.where(masks["train"][i],args.diagnosis_weight,1.).astype(np.float32) if args.diagnosis_weight!=1 else None
+            model.backward_case(case,logits,audit=model.stepnum==0,token_weights=weights)
             model.apply_updates(lr,audit=model.stepnum==0)
             times.append(time.perf_counter()-start);s=stats(logits,case[2]);agg+=s
             print(f"Update {model.stepnum}: CE={s[0]/s[2]:.4f} answer_tokens={s[2]} step={times[-1]:.3f}s",flush=True)
-        val,_=evaluate(model,tok,sets["validation"],packed["validation"],pad,False)
-        report={"epoch":epoch+1,"train_answer_ce":float(agg[0]/agg[2]),"validation":val}
+        val,_=evaluate(model,tok,sets["validation"],packed["validation"],pad,False,masks["validation"])
+        report={"epoch":epoch+1,"train_answer_ce":float(agg[0]/agg[2]),"sampled_labels":dict(sampled),"validation":val}
         print("EPOCH:",json.dumps(report),flush=True);history.append(report)
-    final,preds=evaluate(model,tok,sets["validation"],packed["validation"],pad,not args.skip_label_eval)
+    final,preds=evaluate(model,tok,sets["validation"],packed["validation"],pad,not args.skip_label_eval,masks["validation"])
     print("FINAL VALIDATION:",json.dumps(final),flush=True)
     state={}
     for i in range(model.count):
@@ -192,7 +231,7 @@ def main():
     result={"dataset_sha256":digest,"patient_metadata":json.loads((Path(args.dataset)/"metadata.json").read_text(encoding="utf-8")),
             "base_checkpoint":str(args.model_dir),"quantization":"symmetric INT4 group64",
             "rank":args.rank,"alpha":2*args.rank,"layers":list(range(model.start,model.layers)),
-            "lr":args.lr,"epochs":args.epochs,"base_validation":base,"final_validation":final,
+            "lr":args.lr,"epochs":args.epochs,"diagnosis_weight":args.diagnosis_weight,"balance_labels":args.balance_labels,"cross_split_exact_input_overlap":len(overlap),"base_validation":base,"final_validation":final,
             "history":history,"median_training_step_seconds":float(np.median(times)),
             "scope":"controlled synthetic patient traces; tiny correlated validation; constrained labels, not free generation or treatment efficacy; test untouched"}
     (out/"report.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
