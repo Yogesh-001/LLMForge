@@ -144,7 +144,7 @@ def main():
     cases=[scenario(split,fault,i,args.seed) for split in FAMILIES for fault in FAULTS for i in range(args.per_fault)]
     longest=max(len(tok.encode(patient_prompt(c,c[key]),add_special_tokens=False).ids)
                 for c in cases for key in ("clean_records","faulty_records"))
-    if longest>128:raise SystemExit(f"Longest patient prompt={longest}; 128-token limit")
+    if longest>min(256,ck.config['max_position_embeddings']):raise SystemExit(f"Longest patient prompt={longest}; exceeds probe context limit of 256")
     print(f"Cases={len(cases)}, longest patient prompt={longest}, seed={args.seed}")
     patient=Patient(devices[0],ck,[pad]*longest)
     folder.mkdir(parents=True,exist_ok=False)
