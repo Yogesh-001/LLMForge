@@ -55,6 +55,9 @@ __kernel void ce_gradient_parallel(__global const float *z,
         dz[base+c]=(prob-(c==labels[r]?1.0f:0.0f))/(float)rows;
     }
 }
+__kernel void weight_ce_rows(__global float *g,__global const float *w,int cols){
+    int i=get_global_id(0);g[i]*=w[i/cols];
+}
 __kernel void gather_answers(__global const float *x,__global const int *pos,
     __global float *y,int d){
     int i=get_global_id(0);y[i]=x[pos[i/d]*d+i%d];
@@ -148,12 +151,13 @@ class StackPilot(LastBlock):
         self.upstream=self.alloc(t*d)
         self.p["dn1"]=self.alloc(t*d)
         self.head={k:self.alloc(size) for k,size in {"selected":cap*d,"logits":cap*self.v,
-                    "dy":cap*self.v,"dselected":cap*d,"pos":cap,"labels":cap}.items()}
+                    "dy":cap*self.v,"dselected":cap*d,"pos":cap,"labels":cap,"row_weights":cap}.items()}
         prog=cl.Program(self.ctx,EXTRA).build();self.head_program=prog
         self.gather=cl.Kernel(prog,"gather_answers");self.scatter=cl.Kernel(prog,"scatter_answers")
         if device.max_work_group_size<128 or device.max_work_item_sizes[0]<128:
             raise ValueError("Parallel vocabulary CE requires 128 work-items")
         self.ce_parallel=cl.Kernel(prog,"ce_gradient_parallel")
+        self.weight_ce_rows=cl.Kernel(prog,"weight_ce_rows")
         self.queue.finish()
 
     def select(self,i):
@@ -227,15 +231,24 @@ class StackPilot(LastBlock):
         self.mm(H["selected"],self.embedding,H["logits"],n,self.v,d)
         return self.read(H["logits"],(n,self.v))
 
-    def backward_case(self,case,logits,audit=False):
+    def backward_case(self,case,logits,audit=False,token_weights=None):
         pos,labels=case[1:];n=len(labels);H=self.head;t,d=self.t,self.d
         self.ce_parallel(self.queue,(n*128,),(128,),H["logits"],H["labels"],H["dy"],np.int32(n),np.int32(self.v))
+        row_scale=None
+        if token_weights is not None:
+            weights=np.asarray(token_weights,dtype=np.float32)
+            if weights.shape!=(n,) or not np.isfinite(weights).all() or np.any(weights<=0):
+                raise ValueError("Token weights must be positive and finite")
+            row_scale=weights*np.float32(n/weights.sum(dtype=np.float64))
+            self.cl.enqueue_copy(self.queue,H["row_weights"],row_scale,is_blocking=True)
+            self.weight_ce_rows(self.queue,(n*self.v,),None,H["dy"],H["row_weights"],np.int32(self.v))
         self.base_dx(H["dy"],self.embedding,H["dselected"],n,d,self.v)
         self.scatter(self.queue,(t*d,),None,H["dselected"],H["pos"],self.p["dfin"],np.int32(d),np.int32(n))
         self.top("rms_backward",t,self.states[-1],self.final_norm,self.p["rf"],self.p["dfin"],self.upstream,np.int32(d))
         if audit:
             z=logits-logits.max(1,keepdims=True);dy=np.exp(z);dy/=dy.sum(1,keepdims=True)
             dy[np.arange(n),labels]-=1;dy/=np.float32(n)
+            if row_scale is not None:dy*=row_scale[:,None]
             np.testing.assert_allclose(self.read(H["dy"],(n,self.v)),dy,rtol=3e-3,atol=2e-6)
             dselected=np.zeros((n,d),np.float32)
             for start in range(0,self.v,2048):
@@ -243,7 +256,7 @@ class StackPilot(LastBlock):
             np.testing.assert_allclose(self.read(H["dselected"],(n,d)),dselected,rtol=5e-3,atol=2e-5)
             dfin=self.read(self.p["dfin"],(t,d));masked=np.ones(t,bool);masked[pos]=False
             np.testing.assert_array_equal(dfin[masked],np.zeros_like(dfin[masked]))
-            print("Full-vocabulary CE and answer-only head gradient / prompt-padding mask: PASS")
+            print("Full-vocabulary CE and answer-only head gradient / prompt-padding mask: PASS"+(" (weighted)" if row_scale is not None else ""))
         for i in reversed(range(self.count)):
             self.select(i)
             if audit:
